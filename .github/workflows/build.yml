@@ -1,0 +1,39 @@
+name: Build Complete Edition ASI
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout ProjectThunderIV
+      uses: actions/checkout@v3
+
+    - name: Checkout iv-sdk
+      uses: actions/checkout@v3
+      with:
+        repository: Zolika1351/iv-sdk
+        path: iv-sdk
+
+    - name: Add MSBuild to PATH
+      uses: microsoft/setup-msbuild@v1.1
+
+    - name: Configure CMake
+      run: |
+        cd "v2.0 - CE ASI"
+        cmake -S . -B build -A Win32
+
+    - name: Build ASI
+      run: |
+        cd "v2.0 - CE ASI"
+        cmake --build build --config Release
+
+    - name: Upload ASI Artifact
+      uses: actions/upload-artifact@v3
+      with:
+        name: ProjectThunderCE.asi
+        path: "v2.0 - CE ASI/build/Release/ProjectThunderCE.asi"
