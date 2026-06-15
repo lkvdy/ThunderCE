@@ -11,10 +11,10 @@ jobs:
 
     steps:
     - name: Checkout ProjectThunderIV
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
 
     - name: Checkout iv-sdk
-      uses: actions/checkout@v3
+      uses: actions/checkout@v4
       with:
         repository: Zolika1351/iv-sdk
         path: iv-sdk
@@ -33,7 +33,7 @@ jobs:
         cmake --build build --config Release
 
     - name: Upload ASI Artifact
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: ProjectThunderCE.asi
         path: "v2.0 - CE ASI/build/Release/ProjectThunderCE.asi"
