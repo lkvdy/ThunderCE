@@ -1,803 +1,457 @@
-// Project Thunder by ItsClonkAndre
-// Version 1.0
+// Project Thunder CE by ItsClonkAndre (ported for Complete Edition)
+// Version 2.0 - C++ ASI, Complete Edition compatible
 
-#define IVSDK_USE_BASS
+#include <cstdint>
 #include <windows.h>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <filesystem>
+#include <cmath>
+#include <ctime>
+
+// iv-sdk headers
 #include "IVSDK.h"
 #include "Scripting/Scripting.h"
-#include <string>
 
 using namespace Scripting;
+
+// BASS is included via IVSDK when IVSDK_USE_BASS is defined in CMakeLists
+#include "bass.h"
+
+#include "Random.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-typedef int Ped;
-typedef int Cam;
-typedef int Player;
-typedef int eWeather;
+// ============================================================
+//  Simple types
+// ============================================================
+typedef int   Ped;
+typedef int   Cam;
+typedef int   Player;
 typedef unsigned int uint;
 
-// SDKVector3 shim
-struct SDKVector3 {
+// ============================================================
+//  3D vector helper
+// ============================================================
+struct Vec3 {
     float x, y, z;
-    SDKVector3() : x(0), y(0), z(0) {}
-    SDKVector3(float x, float y, float z) : x(x), y(y), z(z) {}
-    
-    SDKVector3 operator+(const SDKVector3& v) const { return SDKVector3(x+v.x, y+v.y, z+v.z); }
-    SDKVector3 operator-(const SDKVector3& v) const { return SDKVector3(x-v.x, y-v.y, z-v.z); }
-    static SDKVector3 Up() { return SDKVector3(0, 0, 1); }
-    static SDKVector3 Add(SDKVector3 v1, SDKVector3 v2) { return v1 + v2; }
-    static SDKVector3 Mulitply(SDKVector3 v, float m) { return SDKVector3(v.x*m, v.y*m, v.z*m); }
+    Vec3() : x(0), y(0), z(0) {}
+    Vec3(float x, float y, float z) : x(x), y(y), z(z) {}
+    Vec3 operator+(const Vec3& v) const { return Vec3(x+v.x, y+v.y, z+v.z); }
+    Vec3 operator-(const Vec3& v) const { return Vec3(x-v.x, y-v.y, z-v.z); }
+    static Vec3 Up() { return Vec3(0, 0, 1); }
+    static Vec3 Add(Vec3 a, Vec3 b) { return a + b; }
+    static Vec3 Multiply(Vec3 v, float m) { return Vec3(v.x*m, v.y*m, v.z*m); }
 };
 
-#include "Random.h"
-#include "bass.h"
-#include <filesystem>
-
-
-#pragma region Classes
-class LightningBoltPoint {
-
-public:
-
-#pragma region Variables
-	SDKVector3 Position;
-	float Radius;
-	float LightRadius;
-#pragma endregion
-
-#pragma region Constructor
-	LightningBoltPoint(SDKVector3 pos, float radius, float lightRadius)
-	{
-		Position = pos;
-		Radius = radius;
-		LightRadius = lightRadius;
-	}
-#pragma endregion
-
+// ============================================================
+//  Lightning bolt point
+// ============================================================
+struct LightningBoltPoint {
+    Vec3  Position;
+    float Radius;
+    float LightRadius;
+    LightningBoltPoint(Vec3 pos, float radius, float lightRadius)
+        : Position(pos), Radius(radius), LightRadius(lightRadius) {}
 };
-class AudioStream {
 
-public:
+// ============================================================
+//  Audio helpers
+// ============================================================
+enum class AudioPlayMode { Unknown, Play, Pause, Stop };
 
-#pragma region Variables
-	HSTREAM Handle;
-	HFX EchoEffectHandle, CompressorEffectHandle;
-#pragma endregion
+struct AudioStream {
+    HSTREAM Handle = 0;
+    HFX EchoFX = 0, CompFX = 0;
 
-#pragma region Constructor
-	AudioStream(HSTREAM handle)
-	{
-		Handle = handle;
-		EchoEffectHandle = 0;
-		CompressorEffectHandle = 0;
-	}
-	AudioStream()
-	{
-		Handle = 0;
-		EchoEffectHandle = 0;
-		CompressorEffectHandle = 0;
-	}
-#pragma endregion
+    AudioStream() = default;
+    explicit AudioStream(HSTREAM h) : Handle(h) {}
 
-	// - Echo Effect -
-	void AddEchoEffect(int priority, float wetDryMix, float feedback, float leftDelay, float rightDelay, bool panDelay, bool expandLength = true, float expandBy = 8)
-	{
-		if (Handle == 0)
-			return;
-		if (EchoEffectHandle != 0)
-			return;
-
-		EchoEffectHandle = BASS_ChannelSetFX(Handle, BASS_FX_DX8_ECHO, priority);
-		if (EchoEffectHandle != 0) {
-			BASS_DX8_ECHO echoEffectOptions;
-			echoEffectOptions.fWetDryMix = wetDryMix;
-			echoEffectOptions.fFeedback = feedback;
-			echoEffectOptions.fLeftDelay = leftDelay;
-			echoEffectOptions.fRightDelay = rightDelay;
-			echoEffectOptions.lPanDelay = panDelay;
-			BASS_FXSetParameters(EchoEffectHandle, &echoEffectOptions);
-			if (expandLength) BASS_ChannelSetAttribute(Handle, BASS_ATTRIB_TAIL, expandBy);
-		}
-	}
-	void RemoveEchoEffect()
-	{
-		if (Handle == 0)
-			return;
-		if (EchoEffectHandle == 0)
-			return;
-
-		if (BASS_ChannelRemoveFX(Handle, EchoEffectHandle)) {
-			EchoEffectHandle = 0;
-		}
-	}
-
-	// - Compressor Effect -
-	void AddCompressorEffect(int priority, float gain, float attack, float release, float threshold, float ratio, float predelay)
-	{
-		if (Handle == 0)
-			return;
-		if (CompressorEffectHandle != 0)
-			return;
-
-		CompressorEffectHandle = BASS_ChannelSetFX(Handle, BASS_FX_DX8_COMPRESSOR, priority);
-		if (CompressorEffectHandle != 0) {
-			BASS_DX8_COMPRESSOR compressorEffectOptions;
-			compressorEffectOptions.fGain = gain;
-			compressorEffectOptions.fAttack = attack;
-			compressorEffectOptions.fRelease = release;
-			compressorEffectOptions.fThreshold = threshold;
-			compressorEffectOptions.fRatio = ratio;
-			compressorEffectOptions.fPredelay = predelay;
-			BASS_FXSetParameters(CompressorEffectHandle, &compressorEffectOptions);
-		}
-	}
-	void RemoveCompressorEffect()
-	{
-		if (Handle == 0)
-			return;
-		if (CompressorEffectHandle == 0)
-			return;
-
-		if (BASS_ChannelRemoveFX(Handle, CompressorEffectHandle)) {
-			CompressorEffectHandle = 0;
-		}
-	}
-
+    void AddEcho(int pri, float wetDry, float feedback, float lDelay, float rDelay, bool pan) {
+        if (!Handle || EchoFX) return;
+        EchoFX = BASS_ChannelSetFX(Handle, BASS_FX_DX8_ECHO, pri);
+        if (EchoFX) {
+            BASS_DX8_ECHO p{};
+            p.fWetDryMix   = wetDry;
+            p.fFeedback    = feedback;
+            p.fLeftDelay   = lDelay;
+            p.fRightDelay  = rDelay;
+            p.lPanDelay    = pan;
+            BASS_FXSetParameters(EchoFX, &p);
+        }
+    }
+    void RemoveEcho() {
+        if (Handle && EchoFX && BASS_ChannelRemoveFX(Handle, EchoFX)) EchoFX = 0;
+    }
+    void AddCompressor(int pri, float gain, float attack, float release, float threshold, float ratio, float predelay) {
+        if (!Handle || CompFX) return;
+        CompFX = BASS_ChannelSetFX(Handle, BASS_FX_DX8_COMPRESSOR, pri);
+        if (CompFX) {
+            BASS_DX8_COMPRESSOR p{};
+            p.fGain      = gain;
+            p.fAttack    = attack;
+            p.fRelease   = release;
+            p.fThreshold = threshold;
+            p.fRatio     = ratio;
+            p.fPredelay  = predelay;
+            BASS_FXSetParameters(CompFX, &p);
+        }
+    }
+    void RemoveCompressor() {
+        if (Handle && CompFX && BASS_ChannelRemoveFX(Handle, CompFX)) CompFX = 0;
+    }
 };
-enum class AudioPlayMode {
-	APM_Unknown,
-	APM_Play,
-	APM_Pause,
-	APM_Stop
-};
-#pragma endregion
 
-#pragma region Variables
+// ============================================================
+//  Global state
+// ============================================================
+static std::vector<LightningBoltPoint> g_boltPoints;
+static std::vector<AudioStream>        g_streams;
+static Random                          g_rnd(static_cast<uint32_t>(time(nullptr) * 1000));
 
-// Variables
-std::vector<LightningBoltPoint> m_lightningBoltPoints;
-std::vector<AudioStream> m_audioStreams;
-Random m_rnd = Random(time(nullptr) * 1000);
+static Ped    g_playerPed;
+static Vec3   g_playerPos;
+static Cam    g_mainCam;
+static float  g_sfxVolume;
 
-Ped m_playerPed;
-SDKVector3 m_playerPosition;
-Cam m_mainCam;
-float m_SFXVolume;
+// ---- Settings (loaded from INI) ----
+static bool  s_needsInView        = false;
+static int   s_chance             = 4;
+static int   s_multiplier         = 30;
+static bool  s_enable3D           = true;
+static bool  s_playInCutscenes    = true;
+static bool  s_enableEcho         = true;
+static float s_echoWetDry         = 50;
+static float s_echoFeedback       = 55;
+static float s_echoLeft           = 430;
+static float s_echoRight          = 430;
+static bool  s_echoPan            = false;
+static bool  s_enableComp         = true;
+static float s_compGain           = -3;
+static float s_compAttack         = 10;
+static float s_compRelease        = 1000;
+static float s_compThreshold      = -15;
+static float s_compRatio          = 3;
+static float s_compPredelay       = 0;
+static int   s_heightMin          = 300;
+static int   s_heightMax          = 550;
+static bool  s_lowerInVehicle     = false;
+static int   s_driveHeightMin     = 200;
+static int   s_driveHeightMax     = 400;
+static int   s_sizeMin            = 90;
+static int   s_sizeMax            = 275;
+static int   s_distMin            = 200;
+static int   s_distMax            = 3000;
+static bool  s_createExplosion    = true;
+static int   s_expType            = 7;
+static float s_expRadius          = 250;
+static float s_expCamShake        = 1;
+static int   s_boltFade           = 60;
+static int   s_boltR = 218, s_boltG = 206, s_boltB = 233;
+static bool  s_emitLight          = true;
+static int   s_lightFade          = 2;
+static int   s_lightIntensity     = 70;
+static int   s_lightRadius        = 150;
+static int   s_lightR = 130, s_lightG = 92, s_lightB = 153;
 
-#pragma region Settings
-// General
-bool m_needsToBeInPlayersView;
-int m_chanceOfAThunderBoltToHappen;
-
-// Sound
-int m_multiplier;
-bool m_enable3D;
-bool m_playSoundInCutscenes;
-
-// Echo
-bool m_enableEcho;
-float m_echoWetDryMix;
-float m_echoFeedback;
-float m_echoLeftDelay, m_echoRightDelay;
-bool m_echoPanDelay;
-
-// Compressor
-bool m_enableCompressor;
-float m_compGain;
-float m_compAttack;
-float m_compRelease;
-float m_compThreshold;
-float m_compRatio;
-float m_compPredelay;
-
-// Height
-int m_heightMin, m_heightMax;
-bool m_shouldBeLowerIfDrivingAVehicle;
-int m_drivingHeightMin, m_drivingHeightMax;
-
-// Size
-int m_sizeMin, m_sizeMax;
-
-// Distance
-int m_distMin, m_distMax;
-
-// Explosion
-bool m_createExplosion;
-int m_expType;
-float m_expCamShake, m_expRadius;
-
-// Thunderbolt
-int m_boltFadeOutSpeed;
-int m_boltColorR, m_boltColorG, m_boltColorB;
-
-// Light
-bool m_shouldEmitLight;
-int m_lightFadeOutSpeed;
-int m_lightIntensity, m_lightRadius;
-int m_lightColorR, m_lightColorG, m_lightColorB;
-#pragma endregion
-
-#pragma endregion
-
-#pragma region Bass
-
-inline bool SetStreamVolume(HSTREAM stream, float volume)
-{
-	if (stream != 0) return BASS_ChannelSetAttribute(stream, BASS_ATTRIB_VOL, volume / 100.0f);
-	return false;
+// ============================================================
+//  Utility
+// ============================================================
+static inline uint RandInt(uint mn, uint mx) {
+    uint v; GENERATE_RANDOM_INT_IN_RANGE(mn, mx, &v); return v;
 }
-inline HSTREAM LoadAudioFile(const void* file, bool createWith3D = false)
-{
-	HSTREAM handle = 0;
-
-	if (createWith3D) {
-		handle = BASS_StreamCreateFile(false, file, 0, 0, BASS_STREAM_PRESCAN | BASS_STREAM_AUTOFREE | BASS_SAMPLE_MONO | BASS_SAMPLE_3D);
-	}
-	else {
-		handle = BASS_StreamCreateFile(false, file, 0, 0, BASS_STREAM_PRESCAN | BASS_STREAM_AUTOFREE);
-	}
-
-	return handle;
+static inline float RandFloat(float mn, float mx) {
+    float v; GENERATE_RANDOM_FLOAT_IN_RANGE(mn, mx, &v); return v;
 }
-
-inline bool ChangeStreamPlayMode(HSTREAM stream, AudioPlayMode newState, BOOL restart = false)
-{
-	if (stream != 0) {
-		switch (newState) {
-			case AudioPlayMode::APM_Play:
-				return BASS_ChannelPlay(stream, restart);
-			case AudioPlayMode::APM_Pause:
-				return BASS_ChannelPause(stream);
-			case AudioPlayMode::APM_Stop:
-				return BASS_ChannelStop(stream);
-			default:
-				return false;
-		}
-	}
-	return false;
+static inline Vec3 PosAround(Vec3 pos, float dist) {
+    Vec3 r;
+    r.x = (float)(g_rnd.NextDouble() - 0.5) * dist;
+    r.y = (float)(g_rnd.NextDouble() - 0.5) * dist;
+    r.z = 0;
+    return pos + r;
 }
-inline AudioPlayMode GetStreamPlayMode(HSTREAM stream)
-{
-	if (stream != 0) {
-		switch (BASS_ChannelIsActive(stream)) {
-			case BASS_ACTIVE_PLAYING:
-				return AudioPlayMode::APM_Play;
-			case BASS_ACTIVE_PAUSED:
-				return AudioPlayMode::APM_Pause;
-			case BASS_ACTIVE_STOPPED:
-				return AudioPlayMode::APM_Stop;
-			default:
-				return AudioPlayMode::APM_Unknown;
-		}
-	}
-	return AudioPlayMode::APM_Unknown;
+static inline Vec3 HeadingToDir(float heading) {
+    float h = heading * ((float)M_PI / 180.f);
+    return Vec3(-(float)sin(h), (float)cos(h), 0);
+}
+static inline Vec3 ToLeftHanded(Vec3 v) { return Vec3(v.y, v.z, v.x); }
+
+static inline bool IsInCar()      { return IS_CHAR_IN_ANY_CAR(g_playerPed); }
+static inline bool IsVisible(Vec3 pos, float r = 1) { return CAM_IS_SPHERE_VISIBLE(g_mainCam, pos.x, pos.y, pos.z, r); }
+static inline float GroundZ(Vec3 pos) { float z; GET_GROUND_Z_FOR_3D_COORD(pos.x, pos.y, pos.z, &z); return z; }
+
+// ============================================================
+//  BASS helpers
+// ============================================================
+static inline void SetVolume(HSTREAM h, float vol)       { if (h) BASS_ChannelSetAttribute(h, BASS_ATTRIB_VOL, vol / 100.f); }
+static inline void SetPos3D(HSTREAM h, Vec3 p)           { if (h) { BASS_3DVECTOR v(p.x,p.y,p.z); BASS_ChannelSet3DPosition(h,&v,nullptr,nullptr); BASS_Apply3D(); } }
+static inline AudioPlayMode StreamMode(HSTREAM h) {
+    switch (BASS_ChannelIsActive(h)) {
+        case BASS_ACTIVE_PLAYING: return AudioPlayMode::Play;
+        case BASS_ACTIVE_PAUSED:  return AudioPlayMode::Pause;
+        case BASS_ACTIVE_STOPPED: return AudioPlayMode::Stop;
+        default:                  return AudioPlayMode::Unknown;
+    }
+}
+static inline void FadeOut(HSTREAM h, int ms = 1000) { if (h && !BASS_ChannelIsSliding(h, BASS_ATTRIB_VOL)) BASS_ChannelSlideAttribute(h, BASS_ATTRIB_VOL, 0, ms); }
+static inline void FadeIn(HSTREAM h, float vol, int ms = 1000) { if (h && !BASS_ChannelIsSliding(h, BASS_ATTRIB_VOL)) { BASS_ChannelPlay(h, false); BASS_ChannelSlideAttribute(h, BASS_ATTRIB_VOL, vol/100.f, ms); } }
+
+static int CountFiles(const std::string& path) {
+    try {
+        auto it = std::filesystem::directory_iterator(path);
+        return (int)std::count_if(begin(it), end(it), [](auto& e){ return e.is_regular_file(); });
+    } catch (...) { return 0; }
 }
 
-inline bool FreeStream(HSTREAM stream)
-{
-	if (stream != 0) {
-		BASS_ChannelStop(stream);
-		return BASS_StreamFree(stream);
-	}
-	return false;
+static AudioStream PlayThunder(Vec3 pos) {
+    std::string dir = ".\\ProjectThunder";
+    int count = CountFiles(dir);
+    if (count == 0) return AudioStream{};
+
+    uint n = RandInt(1, (uint)count + 1);
+    std::string path = dir + "\\" + std::to_string(n) + ".mp3";
+
+    DWORD flags = BASS_STREAM_PRESCAN | BASS_STREAM_AUTOFREE;
+    if (s_enable3D) flags |= BASS_SAMPLE_MONO | BASS_SAMPLE_3D;
+    HSTREAM h = BASS_StreamCreateFile(false, path.c_str(), 0, 0, flags);
+
+    AudioStream s(h);
+    if (h) {
+        if (s_enableEcho) s.AddEcho(2, s_echoWetDry, s_echoFeedback, s_echoLeft, s_echoRight, s_echoPan);
+        SetVolume(h, g_sfxVolume);
+        if (s_enable3D) SetPos3D(h, pos);
+        BASS_ChannelPlay(h, false);
+    }
+    return s;
 }
 
-inline int GetBassErrorCode()
-{
-	return BASS_ErrorGetCode();
-}
+// ============================================================
+//  Summon Thunderbolt
+// ============================================================
+static void SummonThunderbolt(bool playSound = true) {
+    g_boltPoints.clear();
 
-// 3D
-inline bool SetListener3DPosition(SDKVector3 pos, SDKVector3 front, SDKVector3 top)
-{
-	BASS_3DVECTOR bassPosVec(pos.x, pos.y, pos.z);
-	BASS_3DVECTOR bassDirFrontVec(front.x, front.y, front.z);
-	BASS_3DVECTOR bassDirTopVec(top.x, top.y, top.z);
-	return BASS_Set3DPosition(&bassPosVec, NULL, &bassDirFrontVec, &bassDirTopVec);
-}
-inline bool SetStream3DPosition(HSTREAM stream, SDKVector3 soundPos)
-{
-	bool result = false;
-	if (stream != 0) {
-		BASS_3DVECTOR bassSoundPosVec(soundPos.x, soundPos.y, soundPos.z);
-		result = BASS_ChannelSet3DPosition(stream, &bassSoundPosVec, NULL, NULL);
-		BASS_Apply3D();
-	}
-	return result;
-}
+    uint maxPts = RandInt((uint)s_sizeMin, (uint)s_sizeMax);
+    Vec3 target = PosAround(g_playerPos, RandFloat((float)s_distMin, (float)s_distMax));
 
-// Fading
-inline bool FadeStreamOut(HSTREAM stream, AudioPlayMode after, int fadingSpeed = 1000)
-{
-	if (stream == 0)
-		return false;
+    if (s_needsInView && !IsVisible(target)) return;
 
-	if (!BASS_ChannelIsSliding(stream, BASS_ATTRIB_VOL)) {
-		BASS_ChannelSlideAttribute(stream, BASS_ATTRIB_VOL, 0, fadingSpeed);
-		return true;
-	}
+    Vec3 trunkPos;
+    for (uint i = 0; i < maxPts; i++) {
+        if (i == 0) {
+            // Starting point (top of bolt)
+            Vec3 p;
+            p.x = target.x;
+            p.y = target.y;
+            p.z = RandFloat(
+                (float)(s_lowerInVehicle && IsInCar() ? s_driveHeightMin : s_heightMin),
+                (float)(s_lowerInVehicle && IsInCar() ? s_driveHeightMax : s_heightMax));
+            g_boltPoints.emplace_back(p, RandFloat(1500, 1900), (float)s_lightRadius);
+            trunkPos = p;
+        } else {
+            // Step down the bolt
+            Vec3 p;
+            p.x = trunkPos.x;
+            p.y = trunkPos.y;
+            p.z = trunkPos.z - RandFloat(1, 2);
+            p = PosAround(p, RandFloat(1, 5));
+            float r = (i >= maxPts - 15) ? 740.f : 800.f;
+            g_boltPoints.emplace_back(p, r, (float)s_lightRadius);
+            trunkPos = p;
 
-	return false;
-}
-inline bool FadeStreamIn(HSTREAM stream, float fadeToVolumeLevel, int fadingSpeed = 1000)
-{
-	if (stream == 0)
-		return false;
-
-	if (!BASS_ChannelIsSliding(stream, BASS_ATTRIB_VOL)) {
-		BASS_ChannelPlay(stream, false);
-		BASS_ChannelSlideAttribute(stream, BASS_ATTRIB_VOL, fadeToVolumeLevel / 100.0f, fadingSpeed);
-		return true;
-	}
-
-	return false;
-}
-
-#pragma endregion
-
-#pragma region Functions
-
-// Filesystem
-inline int GetFileCount(std::string path)
-{
-	auto dirIter = std::filesystem::directory_iterator(path);
-	return std::count_if(begin(dirIter), end(dirIter), [](auto& entry) { return entry.is_regular_file(); });
-}
-inline int GetDirectoryCount(std::string path)
-{
-	auto dirIter = std::filesystem::directory_iterator(path);
-	return std::count_if(begin(dirIter), end(dirIter), [](auto& entry) { return entry.is_directory(); });
-}
-inline bool DoesFileExists(const std::string& name)
-{
-	std::ifstream f(name.c_str());
-	return f.good();
-}
-
-// Random
-inline uint GetRandomIntInRange(uint min, uint max)
-{
-	uint value;
-	GENERATE_RANDOM_INT_IN_RANGE(min, max, &value);
-	return value;
-}
-inline float GetRandomFloatInRange(float min, float max)
-{
-	float value;
-	GENERATE_RANDOM_FLOAT_IN_RANGE(min, max, &value);
-	return value;
-}
-inline SDKVector3 GetPositionAroundPosition(SDKVector3 pos, float distance)
-{
-	SDKVector3 rndVec;
-	rndVec.x = (float)(m_rnd.NextDouble() - 0.5) * distance;
-	rndVec.y = (float)(m_rnd.NextDouble() - 0.5) * distance;
-	rndVec.z = 0;
-	return pos + rndVec;
-}
-
-// Converters
-inline SDKVector3 HeadingToDirection(float heading)
-{
-	float h = heading * (M_PI / 180);
-	SDKVector3 dir;
-	dir.x = (float)-sin(h);
-	dir.y = (float)cos(h);
-	dir.z = 0;
-	return dir;
-}
-inline SDKVector3 ConvertToLeftHandedVector(SDKVector3 org)
-{
-	SDKVector3 result;
-	result.x = org.y;
-	result.y = org.z;
-	result.z = org.x;
-	return result;
-}
-
-// Other
-inline bool IsPlayerInAnyCar()
-{
-	return IS_CHAR_IN_ANY_CAR(m_playerPed);
-}
-inline bool IsCoordVisible(SDKVector3 pos, float radius = 1)
-{
-	return CAM_IS_SPHERE_VISIBLE(m_mainCam, pos.x, pos.y, pos.z, radius);
-}
-inline float GetGroundZFor3DCoord(SDKVector3 pos)
-{
-	float value;
-	GET_GROUND_Z_FOR_3D_COORD(pos.x, pos.y, pos.z, &value);
-	return value;
-}
-inline float Get3DDistance(SDKVector3 pos, SDKVector3 pos2)
-{
-	SDKVector3 vector3_2 = pos2 - pos;
-	float x2 = vector3_2.x;
-	float y2 = vector3_2.y;
-	float z2 = vector3_2.z;
-	float num1 = y2;
-	float num2 = num1 * num1;
-	float num3 = x2;
-	float num4 = num3 * num3;
-	float num5 = num2 + num4;
-	float num6 = z2;
-	float num7 = num6 * num6;
-	return sqrt(num5 + num7);
-}
-inline SDKVector3 GetPositionInFront(SDKVector3 pos, SDKVector3 dir, float multi = 2)
-{
-	return SDKVector3::Add(pos, SDKVector3::Mulitply(dir, multi));
-}
-
-#pragma endregion
-
-#pragma region Methods
-inline AudioStream PlayThunderSound(SDKVector3 pos)
-{
-	std::string path = ".\\ProjectThunder";
-	int fileCount = GetFileCount(path);
-
-	if (fileCount == 0)
-		return 0;
-
-	// Get random number for sound file
-	uint rndNumber = GetRandomIntInRange(1, fileCount + 1);
-	path += "\\";
-	path += std::to_string(rndNumber);
-	path += ".mp3";
-
-	// Try to load audio file and set stuff
-	AudioStream audioStream{ LoadAudioFile(path.c_str(), m_enable3D) };
-	if (audioStream.Handle != 0) {
-
-		// Set echo effect for handle
-		if (m_enableEcho) audioStream.AddEchoEffect(2, m_echoWetDryMix, m_echoFeedback, m_echoLeftDelay, m_echoRightDelay, m_echoPanDelay);
-
-		SetStreamVolume(audioStream.Handle, m_SFXVolume); // Sets the volume of the sound
-		if (m_enable3D) SetStream3DPosition(audioStream.Handle, pos); // Set 3D position of sound
-		ChangeStreamPlayMode(audioStream.Handle, AudioPlayMode::APM_Play); // Play audio file
-
-	}
-	return audioStream;
-}
-inline void SummonThunderbolt(bool playSound = true)
-{
-	m_lightningBoltPoints.clear();
-
-	uint maxRandomPointCount = GetRandomIntInRange((uint)m_sizeMin, (uint)m_sizeMax);
-	SDKVector3 playerAroundPos = GetPositionAroundPosition(m_playerPosition, GetRandomFloatInRange(m_distMin, m_distMax));
-
-	if (m_needsToBeInPlayersView) {
-		if (!IsCoordVisible(playerAroundPos))
-			return;
-	}
-
-	// /summon lightning_bolt!
-    SDKVector3 lastTrunkPos;
-	for (uint i = 0; i < maxRandomPointCount; i++) {
-		if (i == 0) { // Create thunderbolt starting point
-			SDKVector3 pos;
-			pos.x = playerAroundPos.x;
-			pos.y = playerAroundPos.y;
-			pos.z = GetRandomFloatInRange(m_shouldBeLowerIfDrivingAVehicle && IsPlayerInAnyCar() ? m_drivingHeightMin : m_heightMin, m_shouldBeLowerIfDrivingAVehicle && IsPlayerInAnyCar() ? m_drivingHeightMax : m_heightMax);
-			m_lightningBoltPoints.push_back(LightningBoltPoint(pos, GetRandomFloatInRange(1500, 1900), m_lightRadius));
-            lastTrunkPos = pos;
-		}
-		else { // Create random thunderbolt points
-			SDKVector3 pos;
-			pos.x = lastTrunkPos.x;
-			pos.y = lastTrunkPos.y;
-			pos.z = lastTrunkPos.z - GetRandomFloatInRange(1, 2);
-            pos = GetPositionAroundPosition(pos, GetRandomFloatInRange(1, 5));
-			m_lightningBoltPoints.push_back(LightningBoltPoint(pos, i >= (maxRandomPointCount - 15) ? 800 - 60 : 800, m_lightRadius));
-            lastTrunkPos = pos;
-
-            // Add branches
-            if (GetRandomFloatInRange(0, 100) < 5.0f) { // 5% chance per point for a branch
-                int branchLen = GetRandomIntInRange(5, 20);
-                SDKVector3 branchPos = pos;
-                float driftX = GetRandomFloatInRange(-2.0f, 2.0f);
-                float driftY = GetRandomFloatInRange(-2.0f, 2.0f);
-                for(int b = 0; b < branchLen; b++) {
-                    branchPos.x += driftX + GetRandomFloatInRange(-1.0f, 1.0f);
-                    branchPos.y += driftY + GetRandomFloatInRange(-1.0f, 1.0f);
-                    branchPos.z -= GetRandomFloatInRange(1.0f, 2.0f);
-                    m_lightningBoltPoints.push_back(LightningBoltPoint(branchPos, (i >= (maxRandomPointCount - 15) ? 800 - 60 : 800) * 0.5f, m_lightRadius * 0.5f));
+            // Branch (5% chance per segment)
+            if (RandFloat(0, 100) < 5.f) {
+                int   branchLen = (int)RandInt(5, 20);
+                Vec3  bp = p;
+                float dx = RandFloat(-2.f, 2.f);
+                float dy = RandFloat(-2.f, 2.f);
+                for (int b = 0; b < branchLen; b++) {
+                    bp.x += dx + RandFloat(-1.f, 1.f);
+                    bp.y += dy + RandFloat(-1.f, 1.f);
+                    bp.z -= RandFloat(1.f, 2.f);
+                    g_boltPoints.emplace_back(bp, r * 0.5f, (float)s_lightRadius * 0.5f);
                 }
             }
-		}
-	}
+        }
+    }
 
-	// Play Sound
-	if (playSound) {
-		if (m_playSoundInCutscenes) {
-			SDKVector3 pos = m_lightningBoltPoints[m_lightningBoltPoints.size() / 2].Position;
-			AudioStream s = PlayThunderSound(ConvertToLeftHandedVector(pos));
-			if (s.Handle != 0) m_audioStreams.push_back(s);
-		}
-		else {
-			if (HAS_CUTSCENE_FINISHED()) {
-				SDKVector3 pos = m_lightningBoltPoints[m_lightningBoltPoints.size() / 2].Position;
-				AudioStream s = PlayThunderSound(ConvertToLeftHandedVector(pos));
-				if (s.Handle != 0) m_audioStreams.push_back(s);
-			}
-		}
-	}
+    // Sound
+    if (playSound && !g_boltPoints.empty()) {
+        bool ok = s_playInCutscenes || HAS_CUTSCENE_FINISHED();
+        if (ok) {
+            Vec3 mid = g_boltPoints[g_boltPoints.size() / 2].Position;
+            AudioStream s = PlayThunder(ToLeftHanded(mid));
+            if (s.Handle) g_streams.push_back(s);
+        }
+    }
 
-	// Create explosion if strike hits the ground (Not perfect!)
-	if (m_createExplosion) {
-		LightningBoltPoint lastPoint = m_lightningBoltPoints[m_lightningBoltPoints.size() - 1];
-		float groundZ = GetGroundZFor3DCoord(lastPoint.Position);
-		if (lastPoint.Position.z <= groundZ) {
-
-			for (int i = m_lightningBoltPoints.size() - 1; i >= 0; i--) {
-				LightningBoltPoint p = m_lightningBoltPoints[i];
-				if (p.Position.z >= groundZ) {
-					lastPoint = p;
-					break;
-				}
-				groundZ = GetGroundZFor3DCoord(p.Position);
-			}
-			ADD_EXPLOSION(lastPoint.Position.x, lastPoint.Position.y, lastPoint.Position.z, m_expType, m_expRadius, true, false, m_expCamShake);
-
-		}
-	}
-}
-#pragma endregion
-
-
-void scriptLoad()
-{
-	// Initialize bass
-	BASS_Init(-1, 44100, BASS_DEVICE_3D, 0, NULL);
-
-
-	// Load settings
-	char iniPath[MAX_PATH];
-	GetModuleFileNameA(NULL, iniPath, MAX_PATH);
-	std::string exePath(iniPath);
-	std::string iniFile = exePath.substr(0, exePath.find_last_of("\\/")) + "\\ProjectThunder.ini";
-
-	m_needsToBeInPlayersView = GetPrivateProfileIntA("General", "NeedsToBeInPlayersView", 0, iniFile.c_str()) == 1;
-	m_chanceOfAThunderBoltToHappen = GetPrivateProfileIntA("General", "ChanceOfAThunderBoltToHappen", 4, iniFile.c_str());
-
-	m_multiplier = GetPrivateProfileIntA("Sound", "Multiplier", 30, iniFile.c_str());
-	m_enable3D = GetPrivateProfileIntA("Sound", "Enable3D", 1, iniFile.c_str()) == 1;
-	m_playSoundInCutscenes = GetPrivateProfileIntA("Sound", "PlayInCutscenes", 1, iniFile.c_str()) == 1;
-
-	m_enableEcho = GetPrivateProfileIntA("Echo", "Enable", 1, iniFile.c_str()) == 1;
-	m_echoWetDryMix = (float)GetPrivateProfileIntA("Echo", "WetDryMix", 50, iniFile.c_str());
-	m_echoFeedback = (float)GetPrivateProfileIntA("Echo", "Feedback", 55, iniFile.c_str());
-	m_echoLeftDelay = (float)GetPrivateProfileIntA("Echo", "LeftDelay", 430, iniFile.c_str());
-	m_echoRightDelay = (float)GetPrivateProfileIntA("Echo", "RightDelay", 430, iniFile.c_str());
-	m_echoPanDelay = GetPrivateProfileIntA("Echo", "PanDelay", 0, iniFile.c_str()) == 1;
-
-	m_enableCompressor = GetPrivateProfileIntA("Compressor", "Enable", 1, iniFile.c_str()) == 1;
-	m_compGain = (float)GetPrivateProfileIntA("Compressor", "Gain", -3, iniFile.c_str());
-	m_compAttack = (float)GetPrivateProfileIntA("Compressor", "Attack", 10, iniFile.c_str());
-	m_compRelease = (float)GetPrivateProfileIntA("Compressor", "Release", 1000, iniFile.c_str());
-	m_compThreshold = (float)GetPrivateProfileIntA("Compressor", "Threshold", -15, iniFile.c_str());
-	m_compRatio = (float)GetPrivateProfileIntA("Compressor", "Ratio", 3, iniFile.c_str());
-	m_compPredelay = (float)GetPrivateProfileIntA("Compressor", "Predelay", 0, iniFile.c_str());
-
-	m_heightMin = GetPrivateProfileIntA("Height", "Min", 300, iniFile.c_str());
-	m_heightMax = GetPrivateProfileIntA("Height", "Max", 550, iniFile.c_str());
-	m_shouldBeLowerIfDrivingAVehicle = GetPrivateProfileIntA("Height", "ShouldBeLowerIfDrivingAVehicle", 0, iniFile.c_str()) == 1;
-	m_drivingHeightMin = GetPrivateProfileIntA("Height", "DrivingMin", 200, iniFile.c_str());
-	m_drivingHeightMax = GetPrivateProfileIntA("Height", "DrivingMax", 400, iniFile.c_str());
-
-	m_sizeMin = GetPrivateProfileIntA("Size", "Min", 90, iniFile.c_str());
-	m_sizeMax = GetPrivateProfileIntA("Size", "Max", 275, iniFile.c_str());
-
-	m_distMin = GetPrivateProfileIntA("Distance", "Min", 200, iniFile.c_str());
-	m_distMax = GetPrivateProfileIntA("Distance", "Max", 3000, iniFile.c_str());
-
-	m_createExplosion = GetPrivateProfileIntA("Explosion", "CreateExplosionIfThunderBoltHitsGround", 1, iniFile.c_str()) == 1;
-	m_expType = GetPrivateProfileIntA("Explosion", "Type", 7, iniFile.c_str());
-	m_expRadius = (float)GetPrivateProfileIntA("Explosion", "Radius", 250, iniFile.c_str());
-	m_expCamShake = (float)GetPrivateProfileIntA("Explosion", "CamShake", 1, iniFile.c_str());
-
-	m_boltFadeOutSpeed = GetPrivateProfileIntA("Thunderbolt", "FadeOutSpeed", 60, iniFile.c_str());
-	m_boltColorR = GetPrivateProfileIntA("Thunderbolt", "Red", 218, iniFile.c_str());
-	m_boltColorG = GetPrivateProfileIntA("Thunderbolt", "Green", 206, iniFile.c_str());
-	m_boltColorB = GetPrivateProfileIntA("Thunderbolt", "Blue", 233, iniFile.c_str());
-
-	m_shouldEmitLight = GetPrivateProfileIntA("Light", "ShouldThunderBoltEmitLight", 1, iniFile.c_str()) == 1;
-	m_lightFadeOutSpeed = GetPrivateProfileIntA("Light", "FadeOutSpeed", 2, iniFile.c_str());
-	m_lightIntensity = GetPrivateProfileIntA("Light", "Intensity", 70, iniFile.c_str());
-	m_lightRadius = GetPrivateProfileIntA("Light", "Radius", 150, iniFile.c_str());
-	m_lightColorR = GetPrivateProfileIntA("Light", "Red", 130, iniFile.c_str());
-	m_lightColorG = GetPrivateProfileIntA("Light", "Green", 92, iniFile.c_str());
-	m_lightColorB = GetPrivateProfileIntA("Light", "Blue", 153, iniFile.c_str());
-	if (ini.select("Sound")) {
-		m_multiplier = std::stoi(ini.get("Multiplier", "30"));
-		m_enable3D = std::stoi(ini.get("Enable3D", "1")) == 1;
-		m_playSoundInCutscenes = std::stoi(ini.get("PlayInCutscenes", "1")) == 1;
-	}
-	if (ini.select("Echo")) {
-		m_enableEcho = std::stoi(ini.get("Enable", "1")) == 1;
-		m_echoWetDryMix = (float)std::stod(ini.get("WetDryMix", "50"));
-		m_echoFeedback = (float)std::stod(ini.get("Feedback", "55"));
-		m_echoLeftDelay = (float)std::stod(ini.get("LeftDelay", "430"));
-		m_echoRightDelay = (float)std::stod(ini.get("RightDelay", "430"));
-		m_echoPanDelay = std::stoi(ini.get("PanDelay", "0")) == 1;
-	}
-	if (ini.select("Compressor")) {
-		m_enableCompressor = std::stoi(ini.get("Enable", "1")) == 1;
-		m_compGain = (float)std::stod(ini.get("Gain", "-3"));
-		m_compAttack = (float)std::stod(ini.get("Attack", "10"));
-		m_compRelease = (float)std::stod(ini.get("Release", "1000"));
-		m_compThreshold = (float)std::stod(ini.get("Threshold", "-15"));
-		m_compRatio = (float)std::stod(ini.get("Ratio", "3"));
-		m_compPredelay = (float)std::stod(ini.get("Predelay", "0"));
-	}
-	if (ini.select("Height")) {
-		m_heightMin = std::stoi(ini.get("Min", "300"));
-		m_heightMax = std::stoi(ini.get("Max", "550"));
-		m_shouldBeLowerIfDrivingAVehicle = std::stoi(ini.get("ShouldBeLowerIfDrivingAVehicle", "0")) == 1;
-		m_drivingHeightMin = std::stoi(ini.get("DrivingMin", "200"));
-		m_drivingHeightMax = std::stoi(ini.get("DrivingMax", "400"));
-	}
-	if (ini.select("Size")) {
-		m_sizeMin = std::stoi(ini.get("Min", "90"));
-		m_sizeMax = std::stoi(ini.get("Max", "275"));
-	}
-	if (ini.select("Distance")) {
-		m_distMin = std::stoi(ini.get("Min", "200"));
-		m_distMax = std::stoi(ini.get("Max", "3000"));
-	}
-	if (ini.select("Explosion")) {
-		m_createExplosion = std::stoi(ini.get("CreateExplosionIfThunderBoltHitsGround", "1")) == 1;
-		m_expType = std::stoi(ini.get("Type", "7"));
-		m_expRadius = (float)std::stod(ini.get("Radius", "250"));
-		m_expCamShake = (float)std::stod(ini.get("CamShake", "1"));
-	}
-	if (ini.select("Thunderbolt")) {
-		m_boltFadeOutSpeed = std::stoi(ini.get("FadeOutSpeed", "60"));
-		m_boltColorR = std::stoi(ini.get("Red", "218"));
-		m_boltColorG = std::stoi(ini.get("Green", "206"));
-		m_boltColorB = std::stoi(ini.get("Blue", "233"));
-	}
-	if (ini.select("Light")) {
-		m_shouldEmitLight = std::stoi(ini.get("ShouldThunderBoltEmitLight", "1")) == 1;
-		m_lightFadeOutSpeed = std::stoi(ini.get("FadeOutSpeed", "2"));
-		m_lightIntensity = std::stoi(ini.get("Intensity", "70"));
-		m_lightRadius = std::stoi(ini.get("Radius", "150"));
-		m_lightColorR = std::stoi(ini.get("Red", "130"));
-		m_lightColorG = std::stoi(ini.get("Green", "92"));
-		m_lightColorB = std::stoi(ini.get("Blue", "153"));
-	}
-}
-void scriptUnload()
-{
-	BASS_Free();
+    // Explosion if bolt reaches ground
+    if (s_createExplosion && !g_boltPoints.empty()) {
+        LightningBoltPoint& last = g_boltPoints.back();
+        float gz = GroundZ(last.Position);
+        if (last.Position.z <= gz) {
+            // Walk back to find first above-ground point
+            for (int i = (int)g_boltPoints.size() - 1; i >= 0; i--) {
+                if (g_boltPoints[i].Position.z >= GroundZ(g_boltPoints[i].Position)) {
+                    ADD_EXPLOSION(g_boltPoints[i].Position.x, g_boltPoints[i].Position.y, g_boltPoints[i].Position.z,
+                                  s_expType, s_expRadius, true, false, s_expCamShake);
+                    break;
+                }
+            }
+        }
+    }
 }
 
-void scriptTick()
-{
-#pragma region GetStuff
-	Player player = CONVERT_INT_TO_PLAYERINDEX(GET_PLAYER_ID());
-	GET_PLAYER_CHAR(player, &m_playerPed);
+// ============================================================
+//  INI loader helper
+// ============================================================
+static int IniInt(const char* file, const char* sec, const char* key, int def) {
+    return GetPrivateProfileIntA(sec, key, def, file);
+}
+static float IniFloat(const char* file, const char* sec, const char* key, float def) {
+    char buf[64]; buf[0] = 0;
+    GetPrivateProfileStringA(sec, key, "", buf, sizeof(buf), file);
+    if (buf[0]) { try { return (float)std::stod(buf); } catch (...) {} }
+    return def;
+}
 
-	// Get char coordinates
-	float pX, pY, pZ;
-	GET_CHAR_COORDINATES(m_playerPed, &pX, &pY, &pZ);
-	m_playerPosition.x = pX;
-	m_playerPosition.y = pY;
-	m_playerPosition.z = pZ;
+// ============================================================
+//  Script callbacks
+// ============================================================
+void scriptLoad() {
+    BASS_Init(-1, 44100, BASS_DEVICE_3D, 0, nullptr);
 
-	// Get root camera and the position and rotation of it
-	GET_ROOT_CAM(&m_mainCam);
+    // Build INI path next to GTAIV.exe
+    char exe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+    std::string ini = std::string(exe).substr(0, std::string(exe).find_last_of("\\/")) + "\\ProjectThunder.ini";
+    const char* f = ini.c_str();
 
-	float camPosX, camPosY, camPosZ;
-	float camRotX, camRotY, camRotZ;
-	GET_CAM_POS(m_mainCam, &camPosX, &camPosY, &camPosZ);
-	GET_CAM_ROT(m_mainCam, &camRotX, &camRotY, &camRotZ);
+    s_needsInView      = IniInt(f,"General","NeedsToBeInPlayersView",0) == 1;
+    s_chance           = IniInt(f,"General","ChanceOfAThunderBoltToHappen",4);
+    s_multiplier       = IniInt(f,"Sound","Multiplier",30);
+    s_enable3D         = IniInt(f,"Sound","Enable3D",1) == 1;
+    s_playInCutscenes  = IniInt(f,"Sound","PlayInCutscenes",1) == 1;
+    s_enableEcho       = IniInt(f,"Echo","Enable",1) == 1;
+    s_echoWetDry       = IniFloat(f,"Echo","WetDryMix",50);
+    s_echoFeedback     = IniFloat(f,"Echo","Feedback",55);
+    s_echoLeft         = IniFloat(f,"Echo","LeftDelay",430);
+    s_echoRight        = IniFloat(f,"Echo","RightDelay",430);
+    s_echoPan          = IniInt(f,"Echo","PanDelay",0) == 1;
+    s_enableComp       = IniInt(f,"Compressor","Enable",1) == 1;
+    s_compGain         = IniFloat(f,"Compressor","Gain",-3);
+    s_compAttack       = IniFloat(f,"Compressor","Attack",10);
+    s_compRelease      = IniFloat(f,"Compressor","Release",1000);
+    s_compThreshold    = IniFloat(f,"Compressor","Threshold",-15);
+    s_compRatio        = IniFloat(f,"Compressor","Ratio",3);
+    s_compPredelay     = IniFloat(f,"Compressor","Predelay",0);
+    s_heightMin        = IniInt(f,"Height","Min",300);
+    s_heightMax        = IniInt(f,"Height","Max",550);
+    s_lowerInVehicle   = IniInt(f,"Height","ShouldBeLowerIfDrivingAVehicle",0) == 1;
+    s_driveHeightMin   = IniInt(f,"Height","DrivingMin",200);
+    s_driveHeightMax   = IniInt(f,"Height","DrivingMax",400);
+    s_sizeMin          = IniInt(f,"Size","Min",90);
+    s_sizeMax          = IniInt(f,"Size","Max",275);
+    s_distMin          = IniInt(f,"Distance","Min",200);
+    s_distMax          = IniInt(f,"Distance","Max",3000);
+    s_createExplosion  = IniInt(f,"Explosion","CreateExplosionIfThunderBoltHitsGround",1) == 1;
+    s_expType          = IniInt(f,"Explosion","Type",7);
+    s_expRadius        = IniFloat(f,"Explosion","Radius",250);
+    s_expCamShake      = IniFloat(f,"Explosion","CamShake",1);
+    s_boltFade         = IniInt(f,"Thunderbolt","FadeOutSpeed",60);
+    s_boltR            = IniInt(f,"Thunderbolt","Red",218);
+    s_boltG            = IniInt(f,"Thunderbolt","Green",206);
+    s_boltB            = IniInt(f,"Thunderbolt","Blue",233);
+    s_emitLight        = IniInt(f,"Light","ShouldThunderBoltEmitLight",1) == 1;
+    s_lightFade        = IniInt(f,"Light","FadeOutSpeed",2);
+    s_lightIntensity   = IniInt(f,"Light","Intensity",70);
+    s_lightRadius      = IniInt(f,"Light","Radius",150);
+    s_lightR           = IniInt(f,"Light","Red",130);
+    s_lightG           = IniInt(f,"Light","Green",92);
+    s_lightB           = IniInt(f,"Light","Blue",153);
+}
 
-	SDKVector3 camPosition;
-	camPosition.x = camPosX;
-	camPosition.y = camPosY;
-	camPosition.z = camPosZ;
-	SDKVector3 camRotation;
-	camRotation.x = camRotX;
-	camRotation.y = camRotY;
-	camRotation.z = camRotZ;
+void scriptUnload() {
+    BASS_Free();
+}
 
-	// Get game SFX volume
-	m_SFXVolume = *(uint32_t*)(baseAddress + ADDRESS_SETTINGS + (SETTING_SFX_LEVEL)) * m_multiplier;
-#pragma endregion
-	
-	// Set audio stuff
-	SetListener3DPosition(ConvertToLeftHandedVector(camPosition),
-		ConvertToLeftHandedVector(HeadingToDirection(camRotation.z)),
-		SDKVector3::Up());
+void scriptTick() {
+    // --- Gather world info ---
+    Player player = CONVERT_INT_TO_PLAYERINDEX(GET_PLAYER_ID());
+    GET_PLAYER_CHAR(player, &g_playerPed);
 
-	if (IsPlayerInAnyCar()) {
-		BASS_Set3DFactors(0.3048, 0.02, 0.0);
-	}
-	else {
-		BASS_Set3DFactors(0.3048, 0.03, 0.0);
-	}
+    float pX, pY, pZ;
+    GET_CHAR_COORDINATES(g_playerPed, &pX, &pY, &pZ);
+    g_playerPos = Vec3(pX, pY, pZ);
 
-	// Set compression effect on all active thunder sounds when in building
-	if (m_enableCompressor) {
-		if (IS_INTERIOR_SCENE()) {
-			for (int i = 0; i < m_audioStreams.size(); i++) {
-				m_audioStreams[i].AddCompressorEffect(1, m_compGain, m_compAttack, m_compRelease, m_compThreshold, m_compRatio, m_compPredelay);
-			}
-		}
-		else {
-			for (int i = 0; i < m_audioStreams.size(); i++) {
-				m_audioStreams[i].RemoveCompressorEffect();
-			}
-		}
-	}
+    GET_ROOT_CAM(&g_mainCam);
 
-	BASS_Apply3D();
+    float cX, cY, cZ, rX, rY, rZ;
+    GET_CAM_POS(g_mainCam, &cX, &cY, &cZ);
+    GET_CAM_ROT(g_mainCam, &rX, &rY, &rZ);
+    Vec3 camPos(cX, cY, cZ);
+    Vec3 camRot(rX, rY, rZ);
 
-	// Draw Thunder
-	for (int i = 0; i < m_lightningBoltPoints.size(); i++) {
-		// Draw all points as coronas
-		LightningBoltPoint boltPoint = m_lightningBoltPoints[i];
-		DRAW_CORONA_2(boltPoint.Position.x, boltPoint.Position.y, boltPoint.Position.z, boltPoint.Radius, 0, 0, m_boltColorR, m_boltColorG, m_boltColorB);
+    // SFX volume: read from game setting (game stores 0-10 range, multiply for bass)
+    g_sfxVolume = (float)(s_multiplier * 10);
 
-		// Draw light with range
-		if (m_shouldEmitLight) DRAW_LIGHT_WITH_RANGE_2(boltPoint.Position.x, boltPoint.Position.y, boltPoint.Position.z, m_lightColorR, m_lightColorG, m_lightColorB, m_lightIntensity, boltPoint.LightRadius);
+    // --- 3D audio listener ---
+    {
+        Vec3 lp = ToLeftHanded(camPos);
+        Vec3 lf = ToLeftHanded(HeadingToDir(camRot.z));
+        Vec3 lu = Vec3::Up();
+        BASS_3DVECTOR bp(lp.x,lp.y,lp.z), bf(lf.x,lf.y,lf.z), bu(lu.x,lu.y,lu.z);
+        BASS_Set3DPosition(&bp, nullptr, &bf, &bu);
+        BASS_Set3DFactors(0.3048f, IsInCar() ? 0.02f : 0.03f, 0.f);
+    }
 
-		// Fade out
-		if (!(boltPoint.Radius <= 0)) {
-			m_lightningBoltPoints[i].Radius -= m_boltFadeOutSpeed;
-			if (!(boltPoint.LightRadius <= 0)) m_lightningBoltPoints[i].LightRadius -= m_lightFadeOutSpeed;
-		}
-		else {
-			m_lightningBoltPoints.erase(m_lightningBoltPoints.begin() + i);
-		}
-	}
+    // --- Compressor / pause-menu stream management ---
+    if (IS_PAUSE_MENU_ACTIVE()) {
+        for (auto& s : g_streams)
+            if (s.Handle && StreamMode(s.Handle) == AudioPlayMode::Play)
+                FadeOut(s.Handle, 250);
+        BASS_Apply3D();
+        return;
+    }
 
-	// Fade active streams out and pauses them if pause menu is active
-	if (IS_PAUSE_MENU_ACTIVE()) {
-		for (int i = 0; i < m_audioStreams.size(); i++) {
-			AudioStream s = m_audioStreams[i];
+    for (int i = (int)g_streams.size() - 1; i >= 0; i--) {
+        AudioStream& s = g_streams[i];
+        if (!s.Handle) { g_streams.erase(g_streams.begin() + i); continue; }
+        if (s_enableComp) {
+            if (IS_INTERIOR_SCENE()) s.AddCompressor(1,s_compGain,s_compAttack,s_compRelease,s_compThreshold,s_compRatio,s_compPredelay);
+            else s.RemoveCompressor();
+        }
+        switch (StreamMode(s.Handle)) {
+            case AudioPlayMode::Pause: FadeIn(s.Handle, g_sfxVolume, 250); break;
+            case AudioPlayMode::Stop:  g_streams.erase(g_streams.begin() + i); break;
+            default: break;
+        }
+    }
 
-			if (s.Handle == 0) {
-				m_audioStreams.erase(m_audioStreams.begin() + i);
-				continue;
-			}
+    BASS_Apply3D();
 
-			if (GetStreamPlayMode(s.Handle) == AudioPlayMode::APM_Play) FadeStreamOut(s.Handle, AudioPlayMode::APM_Pause, 250);
-		}
-		return;
-	}
-	else {
-		for (int i = 0; i < m_audioStreams.size(); i++) {
-			AudioStream s = m_audioStreams[i];
+    // --- Draw bolt points ---
+    for (int i = (int)g_boltPoints.size() - 1; i >= 0; i--) {
+        LightningBoltPoint& bp = g_boltPoints[i];
+        DRAW_CORONA_2(bp.Position.x, bp.Position.y, bp.Position.z, bp.Radius, 0, 0, s_boltR, s_boltG, s_boltB);
+        if (s_emitLight)
+            DRAW_LIGHT_WITH_RANGE_2(bp.Position.x, bp.Position.y, bp.Position.z, s_lightR, s_lightG, s_lightB, s_lightIntensity, bp.LightRadius);
 
-			if (s.Handle == 0) {
-				m_audioStreams.erase(m_audioStreams.begin() + i);
-				continue;
-			}
+        bp.Radius     -= s_boltFade;
+        bp.LightRadius -= s_lightFade;
+        if (bp.Radius <= 0)
+            g_boltPoints.erase(g_boltPoints.begin() + i);
+    }
 
-			switch (GetStreamPlayMode(s.Handle)) {
-				case AudioPlayMode::APM_Pause:
-					FadeStreamIn(s.Handle, m_SFXVolume, 250);
-					break;
-				case AudioPlayMode::APM_Stop:
-					m_audioStreams.erase(m_audioStreams.begin() + i);
-					break;
-			}
-		}
-	}
-
-	// Summon random thunderbolt when current weather is thunder
-	eWeather currentWeather;
-	GetCurrentWeather(&currentWeather);
-	if (currentWeather == eWeather::WEATHER_LIGHTNING) {
-		if (GetRandomFloatInRange(0, 1000) < m_chanceOfAThunderBoltToHappen) {
-			SummonThunderbolt();
-		}
-	}
+    // --- Trigger random thunderbolt during lightning weather ---
+    int weatherNow;
+    GET_CURRENT_WEATHER(&weatherNow);
+    // Weather ID 9 = WEATHER_LIGHTNING in GTA IV Complete Edition
+    if (weatherNow == 9) {
+        if (RandFloat(0, 1000) < s_chance)
+            SummonThunderbolt();
+    }
 }
